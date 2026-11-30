@@ -2217,6 +2217,78 @@ def test_board_skips_big_cap_and_unknown_tokens(tmp_path: Path) -> None:
     assert store.caller_stats_map(fresh=True)["wxid_z"]["calls"] == 1
 
 
+def test_board_today_starts_at_local_midnight(tmp_path: Path) -> None:
+    from wechat_feed.castore import local_midnight
+
+    store = CaStore(tmp_path / "ca.db")
+    midnight = local_midnight(1_800_000_000)
+    now = midnight + 12 * 3600
+    for card, user, addr, at in (
+        ("t1", "wxid_y", "0x" + "c1" * 20, midnight - 60),
+        ("t2", "wxid_t", "0x" + "c2" * 20, midnight + 60),
+    ):
+        store.remember(
+            _call_card(card, user, at),
+            [{"address": addr, "chain": "bsc", "symbol": "T", "marketCap": 1000}],
+        )
+    assert [row["userId"] for row in store.board("today", now=now)] == ["wxid_t"]
+    assert {row["userId"] for row in store.board("7d", now=now)} == {"wxid_y", "wxid_t"}
+
+
+def test_token_board_uses_first_call_in_range(tmp_path: Path) -> None:
+    # CA 倍数榜：以范围内第一个喊的人为基准；范围前喊过的不算；大市值标出来，识别不出的不列。
+    import time as _time
+
+    from wechat_feed.castore import local_midnight, token_since
+
+    store = CaStore(tmp_path / "ca.db")
+    midnight = local_midnight(1_800_000_000)
+    now = midnight + 12 * 3600
+    a, b, big, unknown = ("0x" + h * 20 for h in ("d1", "d2", "d3", "d4"))
+    calls = [
+        ("k1", "wxid_1", a, midnight + 600, 1000, "A"),
+        ("k2", "wxid_2", a, midnight + 1200, 2000, "A"),
+        ("k3", "wxid_1", b, midnight - 3600, 1000, "B"),  # 昨天，不在今天范围内
+        ("k4", "wxid_2", b, midnight + 1800, 4000, "B"),
+        ("k5", "wxid_3", big, midnight + 2400, 40_000_000, "BIG"),
+        ("k6", "wxid_3", unknown, midnight + 3000, 5000, ""),
+    ]
+    for card, user, addr, at, mcap, symbol in calls:
+        token = {"address": addr, "chain": "bsc", "marketCap": mcap}
+        if symbol:
+            token["symbol"] = symbol
+        if card == "k1":
+            token["logo"] = "https://example.com/a.png"
+        if card == "k4":
+            token["logo"] = "javascript:alert(1)"
+        store.remember(_call_card(card, user, at), [token])
+    store._conn.execute(
+        "UPDATE ca_calls SET ath_mcap = 3000 WHERE address = ? AND caller_id = 'wxid_1'", (a,)
+    )
+    store._conn.commit()
+    rows = store.token_board("today", now=now)
+    by = {row["symbol"]: row for row in rows}
+    assert set(by) == {"A", "B", "BIG"}
+    assert rows[0]["symbol"] == "A"
+    assert by["A"]["callerId"] == "wxid_1" and by["A"]["callers"] == 2
+    assert by["A"]["callMcap"] == 1000 and by["A"]["maxX"] == 3 and by["A"]["nowX"] == 2
+    assert by["A"]["lastCalledAt"] == midnight + 1200 and by["A"]["isFirst"]
+    assert by["B"]["callerId"] == "wxid_2" and by["B"]["callMcap"] == 4000
+    assert by["B"]["callers"] == 1 and not by["B"]["isFirst"]
+    assert by["BIG"]["excluded"] == "bigcap"
+    # 头像随喊单记下来；后一张卡没带 logo 不会清掉，非 http(s) 地址不收。
+    assert by["A"]["logo"] == "https://example.com/a.png" and by["B"]["logo"] == ""
+    assert by["A"]["url"] == f"https://gmgn.ai/bsc/token/{a}"
+    # 近 3 天把昨天那一单也算进来，B 的基准换成 wxid_1。
+    wide = {row["symbol"]: row for row in store.token_board("3d", now=now)}
+    assert wide["B"]["callerId"] == "wxid_1" and wide["B"]["callers"] == 2
+    week = _time.localtime(token_since("week", now))
+    assert week.tm_wday == 0 and week.tm_hour == 0 and token_since("week", now) <= midnight
+    month = _time.localtime(token_since("month", now))
+    assert month.tm_mday == 1 and month.tm_hour == 0
+    assert token_since("today", now) == midnight == token_since("bogus", now)
+
+
 def test_watched_tokens_jump_refresh_queue(tmp_path: Path) -> None:
     # 浮窗正在看的币排到后台刷新最前；同一个币 60 秒内不重复刷；quotes 只读本地库。
     from wechat_feed.castore import URGENT_MIN_AGE, URGENT_TTL

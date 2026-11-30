@@ -41,6 +41,11 @@ const state = {
   boardRange: "all",
   boardLimit: 100,
   userRefresh: null,
+  tokens: [],
+  tokenSince: 0,
+  tokenRange: "today",
+  tokenSort: "maxX",
+  tokenLimit: 100,
 };
 
 function emptyFeedCache() {
@@ -346,6 +351,17 @@ const ui = (() => {
   }
 })();
 ui.folds = ui.folds && typeof ui.folds === "object" ? ui.folds : {};
+// 榜单上次选的范围和排序：不认识的值（旧版本 / 手改）按默认。
+if (["all", "30d", "7d", "today"].includes(ui.boardRange)) state.boardRange = ui.boardRange;
+if (["today", "3d", "week", "month"].includes(ui.tokenRange)) state.tokenRange = ui.tokenRange;
+if (["maxX", "nowX", "latest"].includes(ui.tokenSort)) state.tokenSort = ui.tokenSort;
+
+function rememberBoardChoice() {
+  ui.boardRange = state.boardRange;
+  ui.tokenRange = state.tokenRange;
+  ui.tokenSort = state.tokenSort;
+  saveUi();
+}
 
 function saveUi() {
   try {
@@ -771,6 +787,7 @@ function boardEnabled() {
 function boardRoute() {
   const hash = (location.hash || "").replace(/^#/, "");
   if (hash === "board") return { view: "board" };
+  if (hash === "board-ca") return { view: "tokens" };
   if (hash.startsWith("board/")) {
     try {
       return { view: "user", userId: decodeURIComponent(hash.slice(6)) };
@@ -795,11 +812,14 @@ function openBoardUser(userId) {
     setNotice("排行榜已关闭");
     return;
   }
+  // 从 CA 倍数榜点进来的，返回时回到 CA 倍数榜。
+  const view = boardRoute().view;
+  if (view !== "user") state.userBack = view === "tokens" ? "board-ca" : "board";
   location.hash = `board/${encodeURIComponent(userId)}`;
 }
 
 function closeBoard() {
-  location.hash = boardRoute().view === "user" ? "board" : "";
+  location.hash = boardRoute().view === "user" ? state.userBack || "board" : "";
 }
 
 function moneyText(value) {
@@ -893,7 +913,21 @@ async function loadBoard() {
   if (route.view === "user" && route.userId) {
     await loadUserCalls(route.userId);
   }
+  if (route.view === "tokens") await loadTokens();
   renderBoard();
+}
+
+async function loadTokens() {
+  try {
+    const payload = await readJson(
+      await fetch(`/api/ca-tokens?range=${encodeURIComponent(state.tokenRange || "today")}`),
+    );
+    state.tokens = payload.tokens || [];
+    state.tokenSince = Number(payload.since) || 0;
+  } catch (error) {
+    state.tokens = [];
+    state.tokenSince = 0;
+  }
 }
 
 async function loadUserCalls(userId) {
@@ -916,7 +950,8 @@ function scheduleBoard() {
 
 function bindBrokenAvatars(root) {
   if (!root) return;
-  for (const img of root.querySelectorAll("img")) {
+  // 代币头像失败要换成首字母，由 bindTokenLogos 处理，这里跳过。
+  for (const img of root.querySelectorAll("img:not(.ca-tok-logo)")) {
     img.addEventListener("error", () => img.remove());
   }
 }
@@ -1153,6 +1188,7 @@ function renderUserPage(userId) {
       : window.WechatFeed.formatTime(item.calledAt);
     return `<article class="ca-call">
       <div class="ca-call-top">
+        ${tokenLogo(item)}
         <strong>${symbol}</strong>
         ${first}
         ${win}
@@ -1167,6 +1203,7 @@ function renderUserPage(userId) {
     </article>`;
   }).join("");
   bindBrokenAvatars(box);
+  bindTokenLogos([box]);
 }
 
 function renderBoardPage() {
@@ -1189,13 +1226,18 @@ function renderBoardPage() {
     ? `${stats.users || rows.length} 人 · ${stats.tokens} 个 CA · ${rule}${dormant}${final}`
     : `按喊单次数、胜率和平均倍数综合打分 · ${rule}`;
   const rangeOn = (key) => ((state.boardRange || "all") === key ? " on" : "");
+  const todayHint = (state.boardRange || "all") === "today"
+    ? `<p class="ca-filter-hint">今天的单大多还不满 ${pendingHours()} 小时，没到 1.5 倍的记为待定、不进胜率，得分会偏低。</p>`
+    : "";
   const toolbar = `<div class="ca-toolbar">
+    ${boardTabs("board")}
     <div class="ca-seg" role="tablist" aria-label="统计范围">
       <button type="button" data-board-range="all" class="${rangeOn("all")}">全部</button>
       <button type="button" data-board-range="30d" class="${rangeOn("30d")}">近 30 天</button>
       <button type="button" data-board-range="7d" class="${rangeOn("7d")}">近 7 天</button>
+      <button type="button" data-board-range="today" class="${rangeOn("today")}">今天</button>
     </div>
-  </div>`;
+  </div>${todayHint}`;
   if (!rows.length) {
     box.innerHTML = `${toolbar}<p class="ca-empty">${
       (state.boardRange || "all") === "all"
@@ -1230,8 +1272,156 @@ function renderBoard() {
     return;
   }
   page.hidden = false;
+  const box = document.querySelector("#ca-page-body");
+  if (route.view === "tokens") {
+    renderTokenPage();
+    return;
+  }
+  // 另外两页整段重写 body，CA 倍数榜下次进来要重建骨架。
+  if (box) delete box.dataset.view;
   if (route.view === "user") renderUserPage(route.userId);
   else renderBoardPage();
+}
+
+function boardTabs(active) {
+  const on = (key) => (active === key ? " on" : "");
+  return `<div class="ca-seg ca-tabs" role="tablist" aria-label="榜单">
+    <button type="button" data-board-tab="board" class="${on("board")}">喊单人榜</button>
+    <button type="button" data-board-tab="board-ca" class="${on("board-ca")}">CA 倍数榜</button>
+  </div>`;
+}
+
+const TOKEN_RANGE_TEXT = { today: "今天", "3d": "近 3 天", week: "本周", month: "本月" };
+
+function sortTokens(rows, sort) {
+  const list = [...(rows || [])];
+  list.sort((a, b) => {
+    if (sort === "latest") return (b.calledAt || 0) - (a.calledAt || 0);
+    if (sort === "nowX") return (b.nowX || 0) - (a.nowX || 0) || (b.calledAt || 0) - (a.calledAt || 0);
+    return (b.maxX || 0) - (a.maxX || 0) || (b.calledAt || 0) - (a.calledAt || 0);
+  });
+  return list;
+}
+
+// 代币头像：有 logo 用 logo，加载失败或没有时用首字母（失败替换见 bindTokenLogos）。
+function tokenLogo(item) {
+  const esc = window.WechatFeed.escapeText;
+  const letter = esc(String(item.symbol || item.address || "?").slice(0, 1));
+  if (item.logo) {
+    return `<img class="wf-token-logo ca-tok-logo" src="${esc(item.logo)}" data-letter="${letter}" alt="" loading="lazy" />`;
+  }
+  return `<span class="wf-token-logo wf-token-fallback ca-tok-logo">${letter}</span>`;
+}
+
+function bindTokenLogos(nodes) {
+  for (const node of nodes || []) {
+    for (const img of node.querySelectorAll("img.ca-tok-logo")) {
+      img.addEventListener("error", () => {
+        const span = document.createElement("span");
+        span.className = "wf-token-logo wf-token-fallback ca-tok-logo";
+        span.textContent = img.dataset.letter || "?";
+        img.replaceWith(span);
+      }, { once: true });
+    }
+  }
+}
+
+function tokenRow(item, index) {
+  const esc = window.WechatFeed.escapeText;
+  const label = item.symbol ? `$${esc(item.symbol)}` : esc(item.address.slice(0, 8));
+  const symbol = item.url
+    ? `<a class="ca-tok-sym" href="${esc(item.url)}" target="_blank" rel="noreferrer" title="${esc(item.name || item.symbol || "")} · 在 GMGN 打开">${label}</a>`
+    : label;
+  const chain = window.WechatFeed.chainBadge
+    ? window.WechatFeed.chainBadge(item.chain)
+    : `<span class="ca-pill"><span class="ca-k">链</span><b>${esc(item.chain || "")}</b></span>`;
+  const first = item.isFirst ? `<span class="wf-debut" title="他也是所有群里第一个喊这个 CA 的人">所有群首发</span>` : "";
+  const bigcap = item.excluded === "bigcap"
+    ? `<span class="ca-pill" title="喊单时市值 ≥ 3000 万美元，不计入喊单人榜和胜率">大市值</span>`
+    : "";
+  const win = (item.maxX || 0) >= 1.5 ? " hit" : "";
+  const when = window.WechatFeed.formatDateTime
+    ? window.WechatFeed.formatDateTime(item.calledAt)
+    : window.WechatFeed.formatTime(item.calledAt);
+  const name = esc(item.callerName || item.callerId || "");
+  const who = item.callerId
+    ? `<button type="button" class="ca-tok-who" data-ca-user="${esc(item.callerId)}" title="看他的全部喊单">${name}</button>`
+    : name;
+  return `<article class="ca-call ca-tok" data-rank="${index + 1}">
+    <div class="ca-call-top">
+      ${medalSvg(index + 1, 24)}
+      ${tokenLogo(item)}
+      <strong>${symbol}</strong>
+      ${chain}
+      ${first}
+      ${bigcap}
+      <span class="ca-pill" title="范围内喊过这个 CA 的人数"><span class="ca-k">喊单</span><b>${item.callers || 1} 人</b></span>
+      <button type="button" class="ca-tok-copy" data-tok-copy="${esc(item.address)}">复制</button>
+    </div>
+    <div class="ca-call-x">
+      <span class="ca-pill max${win}" title="喊单后最高 ÷ 范围内首喊市值"><span class="ca-k">最高倍</span><b>${esc(item.maxXText || "—")}</b></span>
+      <span class="ca-pill"><span class="ca-k">当前倍</span><b>${esc(item.nowXText || "—")}</b></span>
+      <span class="ca-pill"><span class="ca-k">首喊市值</span><b>${esc(moneyText(item.callMcap))}</b></span>
+      <span class="ca-pill"><span class="ca-k">现市值</span><b>${esc(moneyText(item.lastMcap))}</b></span>
+    </div>
+    <div class="ca-call-meta">首喊 ${who}${item.groupName ? ` · ${esc(item.groupName)}` : ""}${when ? ` · <time>${esc(when)}</time>` : ""} · ${esc(item.address)}</div>
+  </article>`;
+}
+
+function renderTokenPage() {
+  const title = document.querySelector("#ca-page-title");
+  const sub = document.querySelector("#ca-page-sub");
+  const box = document.querySelector("#ca-page-body");
+  if (!box) return;
+  const esc = window.WechatFeed.escapeText;
+  const all = state.tokens || [];
+  const range = state.tokenRange || "today";
+  const sort = state.tokenSort || "maxX";
+  title.textContent = "CA 倍数榜";
+  const since = state.tokenSince
+    ? `${window.WechatFeed.formatDateTime(state.tokenSince).slice(0, -3)} 起`
+    : TOKEN_RANGE_TEXT[range] || range;
+  const hits = all.filter((item) => (item.maxX || 0) >= 1.5).length;
+  sub.innerHTML = `${esc(since)} · ${all.length} 个 CA${all.length ? ` · ${hits} 个到过 1.5 倍` : ""} · <span title="每个 CA 以这段时间里第一个喊它的人的喊单市值为基准；最高倍是喊单之后的 K 线高点">基准：范围内首喊市值</span>`;
+  if (box.dataset.view !== "tokens") {
+    box.innerHTML = `<div class="ca-tok-head"></div><div class="ca-tok-list"></div><div class="ca-tok-foot"></div>`;
+    box.dataset.view = "tokens";
+  }
+  const rangeOn = (key) => (range === key ? " on" : "");
+  const sortOn = (key) => (sort === key ? " on" : "");
+  const head = `<div class="ca-toolbar">
+    ${boardTabs("board-ca")}
+    <div class="ca-seg" role="tablist" aria-label="日期">
+      ${Object.entries(TOKEN_RANGE_TEXT).map(([key, text]) => `<button type="button" data-token-range="${key}" class="${rangeOn(key)}">${text}</button>`).join("")}
+    </div>
+    <div class="ca-seg" role="tablist" aria-label="排序">
+      <button type="button" data-token-sort="maxX" class="${sortOn("maxX")}">最高倍</button>
+      <button type="button" data-token-sort="nowX" class="${sortOn("nowX")}">当前倍</button>
+      <button type="button" data-token-sort="latest" class="${sortOn("latest")}">最新</button>
+    </div>
+  </div>${all.length ? "" : `<p class="ca-empty">${esc(TOKEN_RANGE_TEXT[range] || range)}还没有喊单。</p>`}`;
+  const headBox = box.querySelector(".ca-tok-head");
+  if (headBox.__wfHtml !== head) {
+    headBox.innerHTML = head;
+    headBox.__wfHtml = head;
+  }
+  const shown = sortTokens(all, sort).slice(0, state.tokenLimit || 100);
+  const created = window.WechatFeed.syncList(
+    box.querySelector(".ca-tok-list"),
+    shown,
+    (item) => `${item.chain}|${item.address}`,
+    tokenRow,
+  );
+  bindTokenLogos(created);
+  const left = all.length - shown.length;
+  const foot = left > 0
+    ? `<button type="button" class="ca-more" data-token-more>显示更多（还有 ${left} 个）</button>`
+    : "";
+  const footBox = box.querySelector(".ca-tok-foot");
+  if (footBox.__wfHtml !== foot) {
+    footBox.innerHTML = foot;
+    footBox.__wfHtml = foot;
+  }
 }
 
 async function starFromBoard(userId) {
@@ -1254,6 +1444,7 @@ async function onBoardHash() {
   if (route.view === "user" && route.userId) {
     await loadUserCalls(route.userId);
   }
+  if (route.view === "tokens") await loadTokens();
   renderBoard();
 }
 
@@ -1960,6 +2151,44 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  const tabBtn = event.target.closest("[data-board-tab]");
+  if (tabBtn) {
+    event.preventDefault();
+    location.hash = tabBtn.dataset.boardTab || "board";
+    return;
+  }
+  const tokenRangeBtn = event.target.closest("[data-token-range]");
+  if (tokenRangeBtn) {
+    event.preventDefault();
+    state.tokenRange = tokenRangeBtn.dataset.tokenRange || "today";
+    state.tokenLimit = 100;
+    rememberBoardChoice();
+    loadTokens()
+      .then(renderBoard)
+      .catch((error) => setNotice(error.message));
+    return;
+  }
+  const tokenSortBtn = event.target.closest("[data-token-sort]");
+  if (tokenSortBtn) {
+    event.preventDefault();
+    state.tokenSort = tokenSortBtn.dataset.tokenSort || "maxX";
+    rememberBoardChoice();
+    renderBoard();
+    return;
+  }
+  if (event.target.closest("[data-token-more]")) {
+    event.preventDefault();
+    state.tokenLimit = (state.tokenLimit || 100) + 100;
+    renderBoard();
+    return;
+  }
+  const tokCopy = event.target.closest("[data-tok-copy]");
+  if (tokCopy) {
+    event.preventDefault();
+    navigator.clipboard.writeText(tokCopy.dataset.tokCopy || "");
+    setNotice("已复制合约");
+    return;
+  }
   if (event.target.closest("[data-board-more]")) {
     event.preventDefault();
     state.boardLimit = (state.boardLimit || 100) + 100;
@@ -1972,6 +2201,7 @@ document.addEventListener("click", (event) => {
     event.stopPropagation();
     state.boardRange = boardRangeBtn.dataset.boardRange || "all";
     state.boardLimit = 100;
+    rememberBoardChoice();
     loadBoard().catch((error) => setNotice(error.message));
     return;
   }

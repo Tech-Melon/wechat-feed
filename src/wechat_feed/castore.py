@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .gmgnstore import file_bytes
-from .tokens import peak_since
+from .tokens import gmgn_token_url, peak_since
 
 KEEP_SECONDS = 365 * 24 * 3600
 WIN_X = 1.5
@@ -59,7 +59,11 @@ SETTLE_BATCH = 3
 PENDING_AGE = 6 * 3600
 # 均倍按单条 20 倍封顶，避免一个百倍单主导得分；最高倍仍显示真实值。
 AVG_CAP = 20.0
-BOARD_RANGES = {"all": KEEP_SECONDS, "30d": 30 * 86400, "7d": 7 * 86400}
+# 喊单人榜的统计范围，today 另按本地 0 点算。
+BOARD_RANGES = {"all": KEEP_SECONDS, "30d": 30 * 86400, "7d": 7 * 86400, "today": 86400}
+# CA 倍数榜的日期范围：today / week / month 按本地日历（周一、1 号的 0 点）起算，3d 为滚动 72 小时。
+# 实测一个月约 600 个 CA、联表 5ms，月范围照常统计。
+TOKEN_RANGES = ("today", "3d", "week", "month")
 # 用户详情页的日期筛选，today 另按本地 0 点算。
 USER_RANGES = {"all": KEEP_SECONDS, "30d": 30 * 86400, "7d": 7 * 86400, "today": 86400}
 # 手动刷新一次最多刷这么多个币（后台约 1.2 秒一个，100 个约 2 分钟）。
@@ -132,6 +136,25 @@ def _multiple(peak: float, base: float) -> float:
     if value > 500:
         return 500.0
     return value
+
+
+def local_midnight(stamp: int) -> int:
+    local = time.localtime(stamp)
+    return int(time.mktime((local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1)))
+
+
+def token_since(window: str, stamp: int) -> int:
+    """CA 倍数榜的起点（秒）。未知范围按 today。"""
+    if window == "3d":
+        return stamp - 3 * 86400
+    midnight = local_midnight(stamp)
+    if window == "week":
+        # 回退到本周一 0 点；先退天数再取 0 点，跨夏令时也不会差一小时。
+        return local_midnight(midnight - time.localtime(stamp).tm_wday * 86400 + 12 * 3600)
+    if window == "month":
+        local = time.localtime(stamp)
+        return int(time.mktime((local.tm_year, local.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    return midnight
 
 
 def call_status(multiple: float, called_at: int, now: int) -> str:
@@ -259,6 +282,9 @@ class CaStore:
             self._conn.execute(
                 "ALTER TABLE ca_group_firsts ADD COLUMN ath_mcap REAL NOT NULL DEFAULT 0"
             )
+        if "logo" not in cols:
+            # 代币头像地址：CA 倍数榜要用。旧库靠启动时从 feed.db 回灌卡片补上，不另外请求 GMGN。
+            self._conn.execute("ALTER TABLE ca_tokens ADD COLUMN logo TEXT NOT NULL DEFAULT ''")
         if "last_price" not in cols:
             self._conn.execute(
                 "ALTER TABLE ca_tokens ADD COLUMN last_price REAL NOT NULL DEFAULT 0"
@@ -433,6 +459,13 @@ class CaStore:
                     group_name,
                     card_id,
                 )
+                logo = _text(token.get("logo"))
+                if logo.startswith(("https://", "http://")):
+                    self._conn.execute(
+                        "UPDATE ca_tokens SET logo = ? "
+                        "WHERE chain = ? AND address = ? AND logo != ?",
+                        (logo, chain, address, logo),
+                    )
                 if caller_id and mcap > 0:
                     self._upsert_call(
                         chain,
@@ -940,17 +973,95 @@ class CaStore:
         """
 
     def board(self, window: str = "all", now: int | None = None) -> list[dict[str, Any]]:
-        """window：all / 30d / 7d，按喊单时间截取。不指定 now 时走缓存。"""
+        """window：all / 30d / 7d / today（本地 0 点起），按喊单时间截取。不指定 now 时走缓存。"""
         if now is None:
             key = window if window in BOARD_RANGES else "all"
             return self._cached(f"board:{key}", lambda: self._board(key, int(time.time())))
         return self._board(window, int(now))
 
     def _board(self, window: str, stamp: int) -> list[dict[str, Any]]:
-        span = BOARD_RANGES.get(window, KEEP_SECONDS)
+        if window == "today":
+            since = local_midnight(stamp)
+        else:
+            since = stamp - BOARD_RANGES.get(window, KEEP_SECONDS)
         with self._lock:
-            rows = self._conn.execute(self._call_join_sql(), (stamp - span,)).fetchall()
+            rows = self._conn.execute(self._call_join_sql(), (since,)).fetchall()
         return self._rank_rows(rows, stamp)
+
+    def token_board(self, window: str = "today", now: int | None = None) -> list[dict[str, Any]]:
+        """CA 倍数榜：范围内被喊过的 CA，以范围内第一个喊的人的喊单市值为基准，按最高倍排序。"""
+        if now is None:
+            key = window if window in TOKEN_RANGES else "today"
+            return self._cached(f"tokens:{key}", lambda: self._token_board(key, int(time.time())))
+        return self._token_board(window, int(now))
+
+    def _token_board(self, window: str, stamp: int) -> list[dict[str, Any]]:
+        since = token_since(window, stamp)
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT c.chain, c.address, c.caller_id, c.caller_name, c.group_id, c.group_name,
+                       c.card_id, c.mcap, c.called_at, c.ath_mcap AS call_ath,
+                       t.symbol, t.name, t.first_mcap, t.last_mcap, t.discoverer_id, t.logo
+                FROM ca_calls c
+                JOIN ca_tokens t ON t.chain = c.chain AND t.address = c.address
+                WHERE c.called_at >= ? AND c.called_at <= ? AND c.mcap > 0
+                ORDER BY c.called_at ASC
+                """,
+                (since, stamp),
+            ).fetchall()
+        tokens: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            key = (_text(row["chain"]), _text(row["address"]))
+            item = tokens.get(key)
+            if item is not None:
+                # 同一个币后面再有人喊：只记人数和最后喊单时间，基准仍是范围内第一个人。
+                item["callers"] += 1
+                item["lastCalledAt"] = max(item["lastCalledAt"], int(row["called_at"] or 0))
+                continue
+            first = _num(row["first_mcap"])
+            last = _num(row["last_mcap"])
+            if not key[1] or not is_sane(first, last, last):
+                continue
+            call_mcap = _num(row["mcap"])
+            excluded = call_excluded(call_mcap, row["symbol"], row["chain"])
+            if excluded == "unknown":
+                continue
+            # 和人榜同一口径：喊单后的 K 线高点，还没刷到 K 线时用现市值。
+            peak = max(_num(row["call_ath"]), last, call_mcap)
+            max_x = _multiple(peak, call_mcap)
+            now_x = last / call_mcap if last > 0 else 0.0
+            if max_x <= 0 or now_x > MAX_X:
+                continue
+            caller_id = _text(row["caller_id"])
+            called_at = int(row["called_at"] or 0)
+            tokens[key] = {
+                "chain": key[0],
+                "address": key[1],
+                "symbol": _text(row["symbol"]),
+                "name": _text(row["name"]),
+                "logo": _text(row["logo"]),
+                "url": gmgn_token_url(key[0], key[1]),
+                "callerId": caller_id,
+                "callerName": _text(row["caller_name"]) or caller_id,
+                "groupId": _text(row["group_id"]),
+                "groupName": _text(row["group_name"]),
+                "cardId": _text(row["card_id"]),
+                "calledAt": called_at,
+                "lastCalledAt": called_at,
+                "callMcap": call_mcap,
+                "lastMcap": last,
+                "nowX": now_x,
+                "maxX": max_x,
+                "nowXText": format_x(now_x),
+                "maxXText": format_x(max_x),
+                "callers": 1,
+                "isFirst": bool(caller_id) and caller_id == _text(row["discoverer_id"]),
+                "excluded": excluded,
+            }
+        out = list(tokens.values())
+        out.sort(key=lambda item: (-item["maxX"], -item["calledAt"]))
+        return out
 
     def user_stats(self, user_id: str) -> dict[str, Any] | None:
         ident = _text(user_id)
@@ -976,7 +1087,7 @@ class CaStore:
                 SELECT c.chain, c.address, c.caller_name, c.mcap, c.called_at,
                        c.group_id, c.group_name, c.card_id, c.ath_mcap AS call_ath,
                        t.symbol, t.name, t.first_mcap, t.last_mcap,
-                       t.discoverer_id, t.first_at
+                       t.discoverer_id, t.first_at, t.logo
                 FROM ca_calls c
                 JOIN ca_tokens t ON t.chain = c.chain AND t.address = c.address
                 WHERE c.caller_id = ? AND c.called_at >= ?
@@ -1009,6 +1120,7 @@ class CaStore:
                     "address": _text(row["address"]),
                     "symbol": _text(row["symbol"]),
                     "name": _text(row["name"]),
+                    "logo": _text(row["logo"]),
                     "callerName": _text(row["caller_name"]),
                     "calledAt": int(row["called_at"] or 0),
                     "callMcap": call_mcap,

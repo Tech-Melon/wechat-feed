@@ -1278,6 +1278,41 @@ body {
 .ca-call-meta { color: var(--muted); font-size: 12px; }
 .ca-call-meta time { color: #344054; font-weight: 700; }
 .ca-call-x { display: flex; flex-wrap: wrap; gap: 6px; }
+/* CA 倍数榜：一个月可能几百条，屏幕外的跳过布局 */
+.ca-tok-list { display: grid; gap: 8px; }
+/* 这三块是 .ca-page-body 的网格子项，默认不会窄于内容，窄屏会把整页撑出横向滚动 */
+.ca-tok-head, .ca-tok-list, .ca-tok-foot { min-width: 0; }
+.ca-tok .ca-call-meta { overflow-wrap: anywhere; }
+.ca-tok { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 110px; }
+.ca-tok[data-rank="1"] { background: linear-gradient(90deg, #fff9e8, #fff); }
+.ca-tok .ca-rank { width: 24px; height: 24px; border-radius: 8px; font-size: 12px; }
+.ca-tok .ca-pill.max.hit { background: #fff3d0; color: #b45309; }
+.ca-call .ca-tok-logo { width: 32px; height: 32px; border-radius: 9px; font-size: 14px; }
+.ca-tok-sym { color: inherit; text-decoration: none; }
+.ca-tok-sym:hover { color: #175cd3; text-decoration: underline; }
+.ca-tok-who {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #175cd3;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ca-tok-who:hover { text-decoration: underline; }
+.ca-tok-copy {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #2e90fa;
+  color: #fff;
+  font: 700 12px inherit;
+  cursor: pointer;
+}
+.ca-tok-copy:hover { background: #1570ef; }
+.ca-tabs button.on { background: #e5484d; }
 .ca-userhead {
   display: flex;
   gap: 12px;
@@ -1528,6 +1563,11 @@ body.is-board .ca-strip { display: none; }
 .wf-quote-name { margin: 0; color: var(--ink); font-weight: 700; }
 .wf-quote-text { line-height: 1.5; }
 .empty { padding: 28px 8px; color: var(--muted); }
+
+/* 901~1200px 顶栏一行放不下 6 个外链（实测 1100px 宽溢出 42px、901px 溢出 241px），外链单独占一行靠右 */
+@media (max-width: 1200px) {
+  .author { grid-column: 1 / -1; flex-wrap: wrap; justify-content: flex-end; }
+}
 
 @media (max-width: 900px) {
   .top, .paths, #add-form, .wf-token { display: grid; grid-template-columns: 1fr; }

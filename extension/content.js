@@ -670,6 +670,9 @@
       /* 最近 CA：标题栏图标 + 一行最新 CA + 下拉面板 */
       .bar [data-recent] { position:relative; flex:none; display:grid; place-items:center; width:26px; height:22px; padding:0; border:1px solid var(--line); border-radius:999px; background:transparent; color:inherit; cursor:pointer; }
       .bar [data-recent].on { background:#111827; color:#fff; border-color:#111827; }
+      .bar [data-board] { flex:none; display:grid; place-items:center; width:26px; height:22px; padding:0; border:1px solid var(--line); border-radius:999px; background:transparent; color:#d97706; cursor:pointer; }
+      .bar [data-board]:hover { background:color-mix(in srgb, #f79009 12%, transparent); }
+      :host([data-theme="dark"]) .bar [data-board] { color:#fdb022; }
       :host([data-theme="dark"]) .bar [data-recent].on { background:#f2f4f7; color:#111827; border-color:#f2f4f7; }
       .rc-badge { position:absolute; top:-6px; right:-6px; min-width:15px; height:15px; padding:0 4px; border-radius:999px; background:#e5484d; color:#fff; font:700 10px/15px sans-serif; text-align:center; box-shadow:0 0 0 2px var(--card); }
       .rc-badge[hidden], .rc-bar[hidden], .rc-panel[hidden] { display:none; }
@@ -768,6 +771,7 @@
           <button type="button" data-ca>只看CA</button>
         </div>
         <button type="button" data-recent title="最近 10 条 CA" aria-label="最近 10 条 CA"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 4.6V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="rc-badge" hidden></span></button>
+        <button type="button" data-board title="排行榜：CA 倍数榜 / 喊单人榜（新标签页打开）" aria-label="排行榜"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.5 2.5h7v3.2a3.5 3.5 0 0 1-7 0z M4.5 3.6H2.6v1a2.2 2.2 0 0 0 2.1 2.2 M11.5 3.6h1.9v1a2.2 2.2 0 0 1-2.1 2.2 M8 9.2v2.3 M5.4 13.5h5.2 M6.2 13.5l.5-2h2.6l.5 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <button type="button" data-groups>群</button>
         <button type="button" data-collapse>收起</button>
       </header>
@@ -1060,6 +1064,11 @@
       if (key === "ca_feed_groups") saved.then(requestRecentCa);
     });
     shadow.querySelector("[data-collapse]").addEventListener("click", collapse);
+    // 排行榜在本地页面里看（默认 CA 倍数榜，页内可切到喊单人榜），浮窗里只放入口。
+    shadow.querySelector("[data-board]").addEventListener("click", (event) => {
+      event.stopPropagation();
+      window.open(`${API}/#board-ca`, "_blank", "noreferrer");
+    });
     wireRecent(host, shadow);
     syncGroupButton(host);
     paintList(list);

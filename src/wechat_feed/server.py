@@ -20,7 +20,14 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from . import http as feed_http
-from .castore import BOARD_RANGES, REFRESH_MAX, USER_RANGES, CaStore
+from .castore import (
+    BOARD_RANGES,
+    REFRESH_MAX,
+    TOKEN_RANGES,
+    USER_RANGES,
+    CaStore,
+    token_since,
+)
 from .config import (
     OPEN_PLATFORM,
     SettingsStore,
@@ -877,6 +884,20 @@ def create_app() -> FastAPI:
             "range": window,
             "board": cas.board(window),
             "stats": cas.stats(),
+        }
+
+    @app.get("/api/ca-tokens")
+    def ca_tokens(range: str = "today") -> dict[str, Any]:  # noqa: A002 - 查询参数名
+        """CA 倍数榜：只读本地 ca.db，不调 GMGN。"""
+        if not store.get().get("ca_board", True):
+            return {"ok": True, "enabled": False, "tokens": []}
+        window = range if range in TOKEN_RANGES else "today"
+        return {
+            "ok": True,
+            "enabled": True,
+            "range": window,
+            "since": token_since(window, int(time.time())),
+            "tokens": cas.token_board(window),
         }
 
     @app.post("/api/ca-quotes")
