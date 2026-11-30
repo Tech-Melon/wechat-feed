@@ -6,5 +6,7 @@ __pycache__/
 data/
 _run_*.py
 .scratch/
+# 本地代码审查报告：可能含未修复的安全细节，不公开
+semantic-review/
 .DS_Store
 dist/
